@@ -3,6 +3,7 @@
 namespace Wazza\DbEncrypt\Console\Commands;
 
 use Illuminate\Console\Command;
+use Illuminate\Database\QueryException;
 use InvalidArgumentException;
 use Wazza\DbEncrypt\Console\Commands\Concerns\ResolvesModelOption;
 use Wazza\DbEncrypt\Models\EncryptedAttributes;
@@ -88,24 +89,21 @@ class ReEncryptCommand extends Command
         $bar = $this->output->createProgressBar($total);
         $bar->start();
 
-        // chunkById, because offset paging is unsafe while the rows are being rewritten
-        $query->chunkById($batchSize, function ($records) use (&$processed, &$errors, $bar, $dryRun) {
+        $process = function ($records) use (&$processed, &$errors, $bar, $dryRun) {
             foreach ($records as $record) {
                 try {
                     // Decrypting tries every configured key, and encrypting always uses the current one
-                    $decrypted = $record->decryptValue();
-
-                    if (!$dryRun) {
-                        $record->update(EncryptedAttributes::payloadFor(
-                            $record->object_type,
-                            $record->object_id,
-                            $record->attribute,
-                            $decrypted
-                        ));
+                    if ($dryRun) {
+                        $record->decryptValue();
+                    } else {
+                        $record->rewriteFor($record->object_type, $record->object_id);
                     }
 
                     $processed++;
-                } catch (\Exception $e) {
+                } catch (QueryException $e) {
+                    // the transaction can't be trusted after a database error, so roll it back and stop
+                    throw $e;
+                } catch (\Throwable $e) {
                     $errors++;
                     $this->newLine();
                     $this->error("Error re-encrypting record ID {$record->id}: " . $e->getMessage());
@@ -113,7 +111,22 @@ class ReEncryptCommand extends Command
 
                 $bar->advance();
             }
-        });
+        };
+
+        // chunkById, because offset paging is unsafe while the rows are being rewritten
+        if ($dryRun) {
+            $query->chunkById($batchSize, $process);
+        } else {
+            // The application may be saving values meanwhile, so each batch is locked and read
+            // again before it's rewritten. Otherwise an old value could replace a newer one.
+            $connection = (new EncryptedAttributes())->getConnection();
+
+            $query->select('id')->chunkById($batchSize, function ($ids) use ($connection, $process) {
+                $connection->transaction(function () use ($ids, $process) {
+                    $process(EncryptedAttributes::whereKey($ids->modelKeys())->lockForUpdate()->get());
+                });
+            });
+        }
 
         $bar->finish();
         $this->newLine(2);

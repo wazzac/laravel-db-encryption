@@ -119,11 +119,12 @@ class PruneCommand extends Command
                 $existing = DB::connection($connection)->table($table)
                     ->whereIn($keyName, $records->pluck('object_id')->unique()->values())
                     ->pluck($keyName)
-                    ->map(fn ($key) => (string) $key)
+                    // some databases return UUIDs in a different case than they were stored in
+                    ->map(fn ($key) => strtolower((string) $key))
                     ->flip();
 
                 $orphanedIds = $records
-                    ->reject(fn ($record) => $existing->has((string) $record->object_id))
+                    ->reject(fn ($record) => $existing->has(strtolower((string) $record->object_id)))
                     ->pluck('id');
 
                 $count += $orphanedIds->count();

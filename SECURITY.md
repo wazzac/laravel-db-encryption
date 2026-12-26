@@ -127,6 +127,7 @@ However, proper key management and access controls are your responsibility.
 ### 5. Decrypted Data
 
 - Encryption protects data at rest in the `encrypted_attributes` table. Once a model is loaded, its values are plain attributes in memory
+- Values and keys passed to the package's own methods are redacted from PHP stack traces, but your own code and Laravel's can still expose them
 - Anything that can read your application's memory, environment or `.env` file can read the data
 
 ## Security Updates

@@ -1,7 +1,9 @@
 <?php
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Wazza\DbEncrypt\Models\EncryptedAttributes;
 use Wazza\DbEncrypt\Traits\HasEncryptedAttributes;
@@ -127,6 +129,28 @@ it('fails re-encryption without a key', function () {
     $this->artisan('db-encrypt:re-encrypt', ['--force' => true])->assertFailed();
 });
 
+it('keeps a value the application saves while a command is running', function (string $command, array $arguments, string $table) {
+    $id = makePerson('old-value')->id;
+
+    // The command has listed the row by now, but not read it
+    $saved = false;
+    Event::listen(TransactionBeginning::class, function () use (&$saved, $id) {
+        if (!$saved) {
+            $saved = true;
+            EncryptedAttributes::first()->update(EncryptedAttributes::payloadFor('cmd_people', $id, 'secret', 'new-value'));
+        }
+    });
+
+    $this->artisan($command, $arguments)->assertSuccessful();
+
+    expect($saved)->toBeTrue();
+    expect(EncryptedAttributes::first()->object_type)->toBe($table);
+    expect(EncryptedAttributes::first()->decryptValue())->toBe('new-value');
+})->with([
+    're-encrypt' => ['db-encrypt:re-encrypt', ['--force' => true], 'cmd_people'],
+    'rename-table' => ['db-encrypt:rename-table', ['from' => 'cmd_people', 'to' => 'cmd_humans'], 'cmd_humans'],
+]);
+
 // --- db-encrypt:prune -------------------------------------------------------
 
 it('prunes only rows whose parent is gone', function () {
@@ -180,6 +204,19 @@ it('prunes tables with a custom primary key through --model and --key', function
     'model' => [['--model' => 'CmdThing']],
     'key' => [['--table' => 'cmd_things', '--key' => 'code']],
 ]);
+
+it('does not prune a row whose parent key only differs by case', function () {
+    // SQLite returns the key as it was stored, so a case-insensitive column stands in for SQL Server
+    Schema::create('cmd_uuids', fn ($table) => $table->string('id')->collation('nocase'));
+    Schema::table('encrypted_attributes', fn ($table) => $table->string('object_id', 36)->nullable()->change());
+    DB::table('cmd_uuids')->insert(['id' => 'ABC-DEF']);
+    EncryptedAttributes::factory()->create(['object_type' => 'cmd_uuids', 'object_id' => 'abc-def']);
+    EncryptedAttributes::factory()->create(['object_type' => 'cmd_uuids', 'object_id' => 'gone']);
+
+    $this->artisan('db-encrypt:prune')->assertSuccessful();
+
+    expect(EncryptedAttributes::pluck('object_id')->all())->toBe(['abc-def']);
+});
 
 it('prunes correctly across several batches', function () {
     foreach (range(1, 5) as $i) {
@@ -314,6 +351,24 @@ describe('generate-key', function () {
         expect($content)->toContain('DB_ENCRYPT_PREVIOUS_KEYS=current-key,older-key');
         expect($content)->not->toContain('DB_ENCRYPT_KEY=current-key');
     });
+
+    it('keeps a previous key with special characters readable', function (string $key) {
+        config(['db-encrypt.key' => $key]);
+        file_put_contents($this->envFile, "DB_ENCRYPT_KEY=placeholder\n");
+
+        $this->artisan('db-encrypt:generate-key', ['--rotate' => true])->assertSuccessful();
+
+        expect(Dotenv\Dotenv::parse(file_get_contents($this->envFile))['DB_ENCRYPT_PREVIOUS_KEYS'])->toBe($key);
+    })->with(['my secret #1', 'quo"te\\slash', 'dollar${APP_NAME}']);
+
+    it('refuses to rotate a key the previous keys list cannot hold', function (string $key) {
+        config(['db-encrypt.key' => $key]);
+        file_put_contents($this->envFile, "DB_ENCRYPT_KEY=placeholder\n");
+
+        $this->artisan('db-encrypt:generate-key', ['--rotate' => true])->assertFailed();
+
+        expect(file_get_contents($this->envFile))->toBe("DB_ENCRYPT_KEY=placeholder\n");
+    })->with(['with,comma', ' padded ']);
 
     it('fails cleanly when there is no .env file', function () {
         config(['db-encrypt.key' => null]);

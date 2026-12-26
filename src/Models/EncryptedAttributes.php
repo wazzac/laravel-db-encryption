@@ -83,7 +83,7 @@ class EncryptedAttributes extends Model
      * @param string $plainText The value to store.
      * @return array{hash_index: string, encrypted_value: string}
      */
-    public static function payloadFor(string $type, int|string $id, string $attribute, string $plainText): array
+    public static function payloadFor(string $type, int|string $id, string $attribute, #[\SensitiveParameter] string $plainText): array
     {
         return [
             'hash_index' => Encryptor::hash($plainText, Encryptor::searchContext($type, $attribute)),
@@ -103,6 +103,23 @@ class EncryptedAttributes extends Model
             null,
             Encryptor::attributeContext($this->object_type, $this->object_id, $this->attribute)
         );
+    }
+
+    /**
+     * Encrypt this row's value again with the current key and format, bound to the given row.
+     * Load the row with lockForUpdate() first, so a newer value can't be overwritten.
+     *
+     * @param string $type The object type (table name) the row should belong to.
+     * @param int|string $id The object ID the row should belong to.
+     * @return void
+     */
+    public function rewriteFor(string $type, int|string $id): void
+    {
+        $this->update([
+            'object_type' => $type,
+            'object_id' => $id,
+            ...self::payloadFor($type, $id, $this->attribute, $this->decryptValue()),
+        ]);
     }
 
     /**

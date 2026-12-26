@@ -48,18 +48,17 @@ class RenameObjectTypeCommand extends Command
         $connection = (new EncryptedAttributes())->getConnection();
 
         EncryptedAttributes::where('object_type', $from)
-            ->chunkById($batchSize, function ($records) use ($connection, $to, &$moved) {
-                $connection->transaction(function () use ($records, $to, &$moved) {
+            ->select('id')
+            ->chunkById($batchSize, function ($ids) use ($connection, $to, &$moved) {
+                $moved += $connection->transaction(function () use ($ids, $to) {
+                    // read again under a lock, so a value saved meanwhile isn't replaced by an old one
+                    $records = EncryptedAttributes::whereKey($ids->modelKeys())->lockForUpdate()->get();
+
                     foreach ($records as $record) {
-                        $plainText = $record->decryptValue();
-
-                        $record->update([
-                            'object_type' => $to,
-                            ...EncryptedAttributes::payloadFor($to, $record->object_id, $record->attribute, $plainText),
-                        ]);
-
-                        $moved++;
+                        $record->rewriteFor($to, $record->object_id);
                     }
+
+                    return $records->count();
                 });
             });
 

@@ -21,6 +21,7 @@ composer validate --strict                     # also runs in CI
 composer audit                                 # also runs in CI
 ```
 
+- Don't run several Pest processes at once in one checkout: Testbench rewrites a shared package cache, which fails on Windows. Use separate copies.
 - Tests use in-memory SQLite through Testbench (`tests/TestCase.php`), so they leave nothing behind.
 - Test env vars, including `DB_ENCRYPT_KEY`, are set in `phpunit.xml`. CI overrides the key, so a test relying on a specific key must set it with `config()`.
 - There is no linter or static analyser. Follow the style of the surrounding code.
@@ -36,10 +37,13 @@ Models opt in with the trait plus `public array $encryptedProperties = [...]`. T
 
 | Event | What happens |
 | --- | --- |
-| `saving` | Throws `InvalidAttributeException` if an encrypted property is also a real column. Moves encrypted values out of `$attributes` into `$_encryptedAttributesBuffer`, recording whether each is dirty, so Eloquent doesn't write them to the model's table. |
-| `saved` | Restores every value from the buffer, then upserts the dirty ones in one transaction. It runs after the insert because a new model needs its primary key. `null` or `''` deletes the row instead. |
+| `saving` | Throws `InvalidAttributeException` if an encrypted property is also a real column. Moves encrypted values out of `$attributes` into `$_encryptedAttributesBuffer`, recording whether each is dirty (on an insert, every non-null value is), so Eloquent doesn't write them to the model's table. A buffer left by an unfinished save is merged in, never discarded. |
+| `created`, `updated` | Restores values from the buffer so later listeners see them, but keeps the buffer, because nothing is stored yet. |
+| `saved` | Restores any value still missing, then upserts the dirty ones in one transaction. It runs after the insert because a new model needs its primary key. If the primary key changed, the rows are first re-encrypted under the new one. `null` or `''` deletes the row instead. |
 | `retrieved` | Runs one query per model, sets decrypted values as raw attributes, and syncs them as original so the model isn't dirty. Missing rows become `null`. Skipped when the primary key wasn't selected, or inside `withoutDecryption()`. |
 | `deleted` | Deletes the model's rows, unless it's a soft delete. A `forceDelete()` deletes them. |
+
+`Database/EncryptedBuilder` is an opt-in Eloquent builder that overrides `hydrate()` to fetch a result set's rows up front. They are held in a static property only while hydrating, and `loadEncryptedAttributes()` falls back to a query for any model it can't match. It's opt-in because a trait method named `newEloquentBuilder()` would be a fatal collision with other packages' traits.
 
 ### Storage and search
 
@@ -76,6 +80,8 @@ The `DbEncrypt` facade resolves to an `Encryptor` instance (container key `db-en
 - **Never log, or put in an exception message, plaintext values or keys.** Name the attribute instead. `CONTRIBUTING.md` calls this out, and a test checks it at the most verbose log level.
 - **Read and write raw attributes** (`getAttributes()`, `setRawAttributes()`), never `$model->{$prop}`. Going through the magic accessors runs mutators twice and encrypts accessor output.
 - **Keep decrypted values synced as original** when loading, or every retrieved model becomes dirty.
+- **Rewrite stored rows with `EncryptedAttributes::rewriteFor()`, on rows read with `lockForUpdate()` inside a transaction.** Otherwise a value saved meanwhile is replaced by an old one.
+- **Mark parameters holding plaintext or keys `#[\SensitiveParameter]`.**
 - **Don't add state to `Encryptor`.** It's all static and reads config on each call, so tests and rotation can change keys at runtime.
 
 ## Behaviour to keep in mind
@@ -84,11 +90,13 @@ These come from the current code and are easy to get wrong when changing it:
 
 - **Anything that skips model events skips encryption**: `saveQuietly()`, `withoutEvents()`, and query builder `insert()`, `upsert()` and `update()`. Writing an encrypted attribute that way hits a missing column and fails with a database error. Bulk deletes leave orphans for `db-encrypt:prune`.
 - **Decrypted values are normal attributes after retrieval.** They appear in `toArray()` and JSON unless the model hides them.
-- **Retrieving N models runs N queries** against `encrypted_attributes`, because `retrieved` fires per model before the collection exists. There's no batching. `withoutDecryption()` is the way out.
+- **Retrieving N models runs N queries** against `encrypted_attributes`, because `retrieved` fires per model before the collection exists. `EncryptedBuilder` batches them and `withoutDecryption()` skips them.
 - **A single undecryptable row fails the whole query that loaded it**, by throwing `DecryptionException`.
 - **Column conflict checks are cached per table per process** in `DbEncryptController::$validatedSchemas`. Call `flushSchemaCache()` if a schema changes in a running process.
 - **`save()` isn't atomic across the two tables.** The model is written first, then the encrypted values in their own transaction. `saveOrFail()` covers both.
-- **If another `saving` or `creating` listener cancels a save**, the encrypted values have already been moved to the buffer, and `saved` never restores them to the model's attributes. The stored data isn't affected.
+- **If a save fails, or another listener cancels it**, the encrypted values stay in the buffer and read as `null` until the next `save()`, which restores and stores them.
+- **Changing only encrypted attributes doesn't fire `updating` or `updated`, or touch `updated_at`**, because the model is no longer dirty once they're buffered.
+- **Listeners registered before the model boots run before the trait's**, for example `User::created()` called from a service provider. They see `null`, though a nested save there still keeps the values.
 - **`db-encrypt:prune` assumes the parent key column is `id`** unless given `--model` or `--key`. A table it can't read is skipped, and its rows are kept.
 - **MySQL and MariaDB limit `encrypted_value` to 65,535 bytes**, enforced before writing because a non-strict server would truncate it.
 

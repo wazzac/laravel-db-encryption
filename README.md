@@ -213,11 +213,39 @@ The trait works through model events, so anything that skips them skips encrypti
 
 Because encrypted attributes have no column, writing one this way fails with a database error rather than storing plaintext. Models retrieved inside `withoutEvents()` aren't decrypted.
 
+### Model Events
+
+- Encrypted attributes are `null` in `creating` and `updating` listeners, because they have been set aside so they aren't written to the model's table. Setting one there fails with a database error. The same applies to `saving` listeners registered in `booted()` or an observer. Set encrypted values before calling `save()`, or use a mutator.
+- They are available in `created`, `updated` and `saved` listeners registered in `booted()` or an observer.
+- Changing only encrypted attributes doesn't fire `updating` or `updated`, and doesn't touch `updated_at`, because the model's own table isn't written. `saving` and `saved` do fire.
+
+### Atomic Saves
+
 If a model's encrypted values must be saved atomically with the model itself, use `saveOrFail()` or your own `DB::transaction()`. A plain `save()` writes the model first and the encrypted values straight after.
 
 ### Performance
 
-Each retrieved model runs one query against `encrypted_attributes`, however many encrypted attributes it has. Loading 1,000 models therefore runs 1,000 extra queries. When you don't need the encrypted values, skip them:
+By default, each retrieved model runs one query against `encrypted_attributes`, however many encrypted attributes it has. Loading 1,000 models therefore runs 1,000 extra queries.
+
+To load the values of a whole result set together, set the package's query builder on the model:
+
+```php
+use Wazza\DbEncrypt\Database\EncryptedBuilder;
+use Wazza\DbEncrypt\Traits\HasEncryptedAttributes;
+
+class User extends Model
+{
+    use HasEncryptedAttributes;
+
+    protected static string $builder = EncryptedBuilder::class;
+
+    // ...
+}
+```
+
+This covers `get()`, `all()`, `paginate()`, `chunk()`, `lazy()` and eager-loaded relations, using one query per 1,000 models. `cursor()` still runs one query per model. If the model already has a custom builder, make that builder extend `EncryptedBuilder` instead.
+
+When you don't need the encrypted values, skip them:
 
 ```php
 $names = User::withoutDecryption(fn () => User::all()->pluck('name'));
@@ -318,7 +346,7 @@ php artisan db-encrypt:re-encrypt
 # 5. Confirm this succeeded, then remove DB_ENCRYPT_PREVIOUS_KEYS from .env
 ```
 
-The command is safe to run again if it's interrupted. Rotation protects data from a compromised key going forward, but old backups can still be read with the old key.
+The command is safe to run again if it's interrupted, and safe to run while the application is saving values. Each batch is locked while it's rewritten, so use a smaller `--batch` if that blocks other writes for too long. Rotation protects data from a compromised key going forward, but old backups can still be read with the old key.
 
 ### Upgrading from v1.0
 
@@ -466,6 +494,7 @@ Mass assignment dropped them. Add the attributes to `$fillable`. A non-empty `$g
 
 ### Performance issues
 
+- Load values in batches with `EncryptedBuilder` (see [Performance](#performance))
 - Skip decryption when you don't need the values, with `withoutDecryption()`
 - Set `DB_ENCRYPT_LOG_LEVEL=0` in production
 - Only encrypt attributes that are truly sensitive

@@ -46,6 +46,12 @@ class GenerateKeyCommand extends Command
             return self::FAILURE;
         }
 
+        // DB_ENCRYPT_PREVIOUS_KEYS is comma separated and trimmed, so such a key would be misread
+        if ($rotating && ($currentKey !== trim($currentKey) || str_contains($currentKey, ','))) {
+            $this->error('The current key contains a comma or surrounding whitespace, so it can\'t be stored in DB_ENCRYPT_PREVIOUS_KEYS. Publish the config and add it to the previous_keys array instead.');
+            return self::FAILURE;
+        }
+
         $values = ['DB_ENCRYPT_KEY' => $key];
         if ($rotating) {
             $previousKeys = array_filter((array) config('db-encrypt.previous_keys', []));
@@ -77,6 +83,19 @@ class GenerateKeyCommand extends Command
     }
 
     /**
+     * Quote a value for the environment file, if it holds anything beyond base64 and commas.
+     *
+     * @param string $value
+     * @return string
+     */
+    private function quoteEnvironmentValue(#[\SensitiveParameter] string $value): string
+    {
+        return preg_match('/^[A-Za-z0-9+\/=,._:-]*$/D', $value)
+            ? $value
+            : '"' . addcslashes($value, '"\\$') . '"';
+    }
+
+    /**
      * Write values to the environment file, replacing any that already exist.
      *
      * @param array<string, string> $values
@@ -96,7 +115,7 @@ class GenerateKeyCommand extends Command
 
         foreach ($values as $name => $value) {
             // [^\r\n] rather than ".", so CRLF files keep their line endings
-            $line = $name . '=' . $value;
+            $line = $name . '=' . $this->quoteEnvironmentValue($value);
             $content = preg_replace_callback('/^' . $name . '=[^\r\n]*/m', fn () => $line, $content, -1, $count);
 
             // If the key wasn't found, append it
