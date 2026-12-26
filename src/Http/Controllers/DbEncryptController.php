@@ -13,7 +13,7 @@ use Illuminate\Database\Eloquent\Model;
  * DB Encrypt / Decrypt Controller
  *
  * @package Wazza\DbEncrypt\Http\Controllers
- * @version 1.1.0
+ * @version 1.2.0
  */
 
 class DbEncryptController extends BaseController
@@ -278,7 +278,7 @@ class DbEncryptController extends BaseController
 
                 $value = $this->stringifyValue($prop, $attributes[$prop]);
                 if ($value === null || $value === '') {
-                    // if the value was encrypted, hard delete it form the encrypted_attributes table
+                    // if the value was encrypted, hard delete it from the encrypted_attributes table
                     EncryptedAttributes::where([
                         'object_type' => $this->model->getTable(),
                         'object_id' => $this->model->getKey(),
@@ -325,7 +325,7 @@ class DbEncryptController extends BaseController
      * @return string|null
      * @throws InvalidAttributeException
      */
-    private function stringifyValue(string $property, mixed $value): ?string
+    private function stringifyValue(string $property, #[\SensitiveParameter] mixed $value): ?string
     {
         return match (true) {
             $value === null => null,
@@ -360,11 +360,12 @@ class DbEncryptController extends BaseController
      * and doesn't mark the model dirty.
      *
      * @param mixed $property The property to decrypt. If null, all properties will be decrypted.
+     * @param iterable<EncryptedAttributes>|null $records The model's rows, when already fetched. Null fetches them.
      * @return void
      * @throws ModelNotSetException
      * @throws InvalidAttributeException
      */
-    public function decrypt($property = null)
+    public function decrypt($property = null, ?iterable $records = null)
     {
         // check if the model is set
         if (!$this->isModelDefined()) {
@@ -380,11 +381,11 @@ class DbEncryptController extends BaseController
         $properties = $property === null ? $this->encryptedProperties : [$property];
 
         // one query per model, however many properties it has
-        $records = EncryptedAttributes::where('object_type', $this->model->getTable())
+        $records ??= EncryptedAttributes::where('object_type', $this->model->getTable())
             ->where('object_id', $this->model->getKey())
             ->whereIn('attribute', $properties)
-            ->get()
-            ->keyBy('attribute');
+            ->get();
+        $records = collect($records)->keyBy('attribute');
 
         // properties without a row are set to null
         $values = [];
@@ -398,6 +399,31 @@ class DbEncryptController extends BaseController
 
         // done.
         $this->logger->infoLow('Decryption completed for model: ' . $this->model->getTable() . ', properties: ' . json_encode($properties));
+    }
+
+    /**
+     * Move the model's rows from its previous primary key to its current one.
+     * Values are bound to the key, so they are encrypted again. Call this inside a transaction.
+     *
+     * @param int|string $previousId
+     * @return void
+     * @throws ModelNotSetException
+     */
+    public function rebindFrom(int|string $previousId): void
+    {
+        // the key was free until now, so rows already stored for it are orphans
+        $this->deleteAll();
+
+        $records = EncryptedAttributes::where('object_type', $this->model->getTable())
+            ->where('object_id', $previousId)
+            ->lockForUpdate()
+            ->get();
+
+        foreach ($records as $record) {
+            $record->rewriteFor($this->model->getTable(), $this->model->getKey());
+        }
+
+        $this->logger->infoLow('Moved encrypted attributes to a new primary key for model: ' . $this->model->getTable());
     }
 
     /**

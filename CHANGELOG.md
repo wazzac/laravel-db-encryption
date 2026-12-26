@@ -2,6 +2,37 @@
 
 All notable changes to `laravel-db-encryption` will be documented in this file.
 
+## v1.2.0 `2026-12-26` - Data Safety & Performance Release
+
+This release fixes several cases where an encrypted value could be lost without an error. **Upgrading is recommended for all users.** There are no schema or format changes.
+
+### Fixed
+
+- **Values were lost when a `created` or `updated` listener saved the model again.** The nested save discarded the encrypted values still waiting to be stored.
+- **Values were lost when a failed or cancelled save was tried again**, for example after a unique constraint error. The second save succeeded without them.
+- **Values were lost when the primary key changed.** The encrypted rows stayed under the old key, where `db-encrypt:prune` would delete them. They now move with the model.
+- **Unchanged values weren't stored when a model was inserted again**, such as saving a deleted model, or copying one by clearing its key and `exists` flag.
+- **`db-encrypt:re-encrypt` and `db-encrypt:rename-table` could overwrite a value the application saved while they ran.** Each batch is now locked and read again before it's rewritten.
+- `db-encrypt:prune` could treat every row as orphaned on databases that return UUIDs in a different case than they were stored in, such as SQL Server.
+- `created` and `updated` listeners registered in `booted()` or an observer now see encrypted values, instead of `null`.
+- `db-encrypt:generate-key --rotate` wrote an unreadable `.env` file when the current key held spaces, quotes, `#` or `$`. Such keys are now quoted. A key with a comma or surrounding whitespace is refused, because `DB_ENCRYPT_PREVIOUS_KEYS` can't hold it.
+
+### Added
+
+- **`EncryptedBuilder`, to load a result set's encrypted values with one query** instead of one per model. It's opt-in. See [Performance](README.md#performance).
+- `EncryptedAttributes::rewriteFor()` and `DbEncryptController::rebindFrom()`.
+
+### Security
+
+- Plaintext values and keys are marked `#[\SensitiveParameter]`, so PHP redacts them from the package's own frames in stack traces and error reports.
+
+### Changed
+
+- `db-encrypt:re-encrypt` commits once per batch, and stops on a database error instead of continuing to the next record.
+- All Composer dependencies updated, which clears every advisory `composer audit` reported against the previous lock file.
+- CI uses `actions/checkout@v7`.
+- Test suite grown from 109 to 136 tests.
+
 ## v1.1.0 `2026-11-07` - Security & Reliability Release 🔒
 
 This release fixes security weaknesses in the v1.0 encryption format. **Upgrading is recommended for all users.** Existing data keeps working without changes. See [Upgrading from v1.0](README.md#upgrading-from-v10) to finish moving it to the new format.

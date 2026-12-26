@@ -57,7 +57,7 @@ final class Encryptor
      * @param string|null $manualKey
      * @return string Raw binary key
      */
-    private static function deriveKey(string $baseKey, string $purpose, ?string $manualKey = null): string
+    private static function deriveKey(#[\SensitiveParameter] string $baseKey, string $purpose, #[\SensitiveParameter] ?string $manualKey = null): string
     {
         return hash_hkdf(
             self::KDF_ALGORITHM,
@@ -77,7 +77,7 @@ final class Encryptor
      * @throws InvalidAttributeException
      * @throws EncryptionException
      */
-    public static function encrypt(?string $plainText, ?string $manualKey = null, string $context = ''): string
+    public static function encrypt(#[\SensitiveParameter] ?string $plainText, #[\SensitiveParameter] ?string $manualKey = null, string $context = ''): string
     {
         // make sure the string to encrypt is not null
         if ($plainText === null) {
@@ -116,7 +116,7 @@ final class Encryptor
      * @throws DecryptionException
      * @throws EncryptionException If no key is configured
      */
-    public static function decrypt(?string $encoded, ?string $manualKey = null, string $context = ''): string
+    public static function decrypt(?string $encoded, #[\SensitiveParameter] ?string $manualKey = null, string $context = ''): string
     {
         // make sure the string to decrypt is not null
         if ($encoded === null) {
@@ -139,7 +139,7 @@ final class Encryptor
      * @return string
      * @throws DecryptionException
      */
-    private static function decryptCurrent(string $encoded, ?string $manualKey, string $context): string
+    private static function decryptCurrent(string $encoded, #[\SensitiveParameter] ?string $manualKey, string $context): string
     {
         $decoded = base64_decode(substr($encoded, strlen(self::PAYLOAD_PREFIX)), true);
         if ($decoded === false) {
@@ -182,7 +182,7 @@ final class Encryptor
      * @return string
      * @throws DecryptionException
      */
-    private static function decryptLegacy(string $encoded, ?string $manualKey): string
+    private static function decryptLegacy(string $encoded, #[\SensitiveParameter] ?string $manualKey): string
     {
         // checked first: with support off, a forged CBC row can't reach the unauthenticated cipher
         if (!self::legacySupportEnabled()) {
@@ -229,7 +229,7 @@ final class Encryptor
      * @return string 64 hex characters
      * @throws EncryptionException If no key is configured
      */
-    public static function hash(string $value, ?string $context = null): string
+    public static function hash(#[\SensitiveParameter] string $value, ?string $context = null): string
     {
         return self::hashWithKey(self::keys()[0], $value, $context);
     }
@@ -243,7 +243,7 @@ final class Encryptor
      * @return array<int, string>
      * @throws EncryptionException If no key is configured
      */
-    public static function hashCandidates(string $value, ?string $context = null): array
+    public static function hashCandidates(#[\SensitiveParameter] string $value, ?string $context = null): array
     {
         $hashes = array_map(
             fn (string $baseKey) => self::hashWithKey($baseKey, $value, $context),
@@ -265,7 +265,7 @@ final class Encryptor
      * @param string|null $context
      * @return string
      */
-    private static function hashWithKey(string $baseKey, string $value, ?string $context): string
+    private static function hashWithKey(#[\SensitiveParameter] string $baseKey, #[\SensitiveParameter] string $value, ?string $context): string
     {
         return hash_hmac(
             self::SEARCH_HASH_ALGORITHM,
@@ -309,7 +309,7 @@ final class Encryptor
      * @throws InvalidAttributeException
      * @throws EncryptionException
      */
-    public static function encryptBatch(array $values, ?string $manualKey = null): array
+    public static function encryptBatch(#[\SensitiveParameter] array $values, #[\SensitiveParameter] ?string $manualKey = null): array
     {
         $encrypted = [];
 
@@ -333,7 +333,7 @@ final class Encryptor
      * @throws InvalidAttributeException
      * @throws DecryptionException
      */
-    public static function decryptBatch(array $values, ?string $manualKey = null): array
+    public static function decryptBatch(#[\SensitiveParameter] array $values, #[\SensitiveParameter] ?string $manualKey = null): array
     {
         $decrypted = [];
 
@@ -359,9 +359,9 @@ final class Encryptor
      * @return bool
      */
     public static function verify(
-        string $plainText,
+        #[\SensitiveParameter] string $plainText,
         string $encryptedValue,
-        ?string $manualKey = null,
+        #[\SensitiveParameter] ?string $manualKey = null,
         string $context = ''
     ): bool {
         try {
