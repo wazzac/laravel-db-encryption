@@ -126,7 +126,7 @@ it('copies values when a retrieved model is inserted as a new one', function () 
 
     $copy = LifePerson::find($id);
     $copy->exists = false;
-    $copy->id = null;
+    unset($copy->id); // PostgreSQL refuses an explicit null
     $copy->name = 'Copy';
     $copy->save();
 
