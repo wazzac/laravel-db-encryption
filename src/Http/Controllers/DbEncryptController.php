@@ -13,7 +13,7 @@ use Illuminate\Database\Eloquent\Model;
  * DB Encrypt / Decrypt Controller
  *
  * @package Wazza\DbEncrypt\Http\Controllers
- * @version 1.2.0
+ * @version 1.2.1
  */
 
 class DbEncryptController extends BaseController
@@ -29,6 +29,13 @@ class DbEncryptController extends BaseController
      * @var array<string, true>
      */
     private static array $validatedSchemas = [];
+
+    /**
+     * How to compare object_id with each table's primary key, as already looked up in this process.
+     *
+     * @var array<string, string|false>
+     */
+    private static array $objectIdExpressions = [];
 
     /**
      * The model to sync
@@ -156,6 +163,44 @@ class DbEncryptController extends BaseController
     }
 
     /**
+     * Get the SQL that converts object_id for comparison with the model's primary key column, or null
+     * when the database compares them as they are. The schema lookup runs once per table per process.
+     *
+     * PostgreSQL won't compare different types, such as varchar and uuid. MySQL and MariaDB won't
+     * compare two utf8mb4 columns with different collations.
+     *
+     * @param \Illuminate\Database\Eloquent\Model $model
+     * @return string|null
+     */
+    public static function objectIdExpression(Model $model): ?string
+    {
+        $connection = $model->getConnection();
+        $driver = $connection->getDriverName();
+
+        if (!in_array($driver, ['pgsql', 'mysql', 'mariadb'], true)) {
+            return null;
+        }
+
+        $cacheKey = $connection->getName() . '|' . $model->getTable() . '|' . $model->getKeyName();
+
+        if (!isset(self::$objectIdExpressions[$cacheKey])) {
+            $column = collect($connection->getSchemaBuilder()->getColumns($model->getTable()))
+                ->first(fn (array $column) => strcasecmp($column['name'], $model->getKeyName()) === 0);
+
+            $collation = (string) ($column['collation'] ?? '');
+
+            self::$objectIdExpressions[$cacheKey] = match (true) {
+                $column === null => false,
+                $driver === 'pgsql' => 'cast(object_id as ' . $column['type_name'] . ')',
+                str_starts_with($collation, 'utf8mb4_') => 'object_id collate ' . $collation,
+                default => false,
+            };
+        }
+
+        return self::$objectIdExpressions[$cacheKey] ?: null;
+    }
+
+    /**
      * Forget which tables have been checked, for use after changing a schema in a running process.
      *
      * @return void
@@ -163,6 +208,7 @@ class DbEncryptController extends BaseController
     public static function flushSchemaCache(): void
     {
         self::$validatedSchemas = [];
+        self::$objectIdExpressions = [];
     }
 
     /**
@@ -298,14 +344,15 @@ class DbEncryptController extends BaseController
                 );
                 $this->assertFitsColumn($prop, $payload['encrypted_value']);
 
-                EncryptedAttributes::updateOrCreate(
-                    [
-                        'object_type' => $this->model->getTable(),
-                        'object_id' => $this->model->getKey(),
-                        'attribute' => $prop,
-                    ],
-                    $payload
-                );
+                $row = [
+                    'object_type' => $this->model->getTable(),
+                    'object_id' => $this->model->getKey(),
+                    'attribute' => $prop,
+                ];
+
+                // The row's own columns are written too: a case-insensitive database can match a row
+                // whose key differs by case, and the payload only decrypts with the exact same key.
+                EncryptedAttributes::updateOrCreate($row, [...$row, ...$payload]);
 
                 // Do NOT log the actual value
                 $this->logger->infoLow('Encrypted property: ' . $prop . ' [value hidden for security]');
@@ -411,13 +458,17 @@ class DbEncryptController extends BaseController
      */
     public function rebindFrom(int|string $previousId): void
     {
-        // the key was free until now, so rows already stored for it are orphans
-        $this->deleteAll();
-
         $records = EncryptedAttributes::where('object_type', $this->model->getTable())
             ->where('object_id', $previousId)
             ->lockForUpdate()
             ->get();
+
+        // The key was free until now, so other rows already stored for it are orphans. The model's own
+        // rows can match it too, when the database ignores case and only the case of the key changed.
+        EncryptedAttributes::where('object_type', $this->model->getTable())
+            ->where('object_id', $this->model->getKey())
+            ->whereKeyNot($records->modelKeys())
+            ->delete();
 
         foreach ($records as $record) {
             $record->rewriteFor($this->model->getTable(), $this->model->getKey());
@@ -429,10 +480,11 @@ class DbEncryptController extends BaseController
     /**
      * Delete every encrypted row stored for the model, whether or not the property is still listed.
      *
+     * @param int|string|null $id The primary key the rows are stored under. Null uses the model's current one.
      * @return void
      * @throws ModelNotSetException
      */
-    public function deleteAll(): void
+    public function deleteAll(int|string|null $id = null): void
     {
         // check if the model is set
         if (!$this->isModelDefined()) {
@@ -440,7 +492,7 @@ class DbEncryptController extends BaseController
         }
 
         EncryptedAttributes::where('object_type', $this->model->getTable())
-            ->where('object_id', $this->model->getKey())
+            ->where('object_id', $id ?? $this->model->getKey())
             ->delete();
 
         $this->logger->infoLow('Deleted encrypted attributes for model: ' . $this->model->getTable());

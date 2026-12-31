@@ -111,6 +111,7 @@ However, proper key management and access controls are your responsibility.
 - Values use AES-256-GCM, with keys derived by HKDF-SHA256, and are bound to their table, record and attribute as authenticated data
 - This detects tampering and stops a ciphertext being copied to another record. It doesn't stop an old ciphertext for the same attribute of the same record being restored
 - While `DB_ENCRYPT_LEGACY_SUPPORT` is on, v1.0 AES-256-CBC payloads are accepted, and these have no authentication. Turn it off once `db-encrypt:status` reports no legacy values
+- Because v1.0 payloads have no authentication, a wrong key can occasionally produce garbage instead of an error. Stored v1.0 values are checked against their search hash, so this is detected. Values you encrypted yourself with v1.0 have no such hash, so re-encrypt them before rotating keys
 
 ### 3. Side-Channel Attacks
 
@@ -128,13 +129,14 @@ However, proper key management and access controls are your responsibility.
 
 - Encryption protects data at rest in the `encrypted_attributes` table. Once a model is loaded, its values are plain attributes in memory
 - Values and keys passed to the package's own methods are redacted from PHP stack traces, but your own code and Laravel's can still expose them
+- Writing an encrypted attribute while model events are off, for example with `saveQuietly()`, fails with a database error. Laravel includes the query's values in that message, so the plaintext can reach your logs
 - Anything that can read your application's memory, environment or `.env` file can read the data
 
 ## Security Updates
 
 Subscribe to security updates:
 - Watch this repository for security advisories
-- Star the repository to be notified of releases
+- Choose **Watch > Custom > Releases** to be notified of releases
 - Join our security mailing list (coming soon)
 
 ## Bug Bounty

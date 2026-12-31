@@ -2,6 +2,34 @@
 
 All notable changes to `laravel-db-encryption` will be documented in this file.
 
+## v1.2.1 `2026-12-31` - Data Safety & Database Compatibility Release
+
+This release fixes more cases where an encrypted value could be lost or corrupted without an error. **Upgrading is recommended for all users, and matters most if you still have v1.0 values and plan to rotate your key.** There are no schema or format changes.
+
+### Fixed
+
+- **Rotating keys could corrupt values written by v1.0.** The old format has no authentication, so a new key "decrypts" about 1 in 256 old values into garbage instead of failing. Reads returned that garbage, and `db-encrypt:re-encrypt` stored it permanently. Stored v1.0 values are now checked against their search hash, and one that doesn't match throws `DecryptionException`. **If you rotated keys on v1.1 or v1.2 while v1.0 values remained, check those values against a backup.**
+- **Deleting a model whose primary key had been changed but not saved deleted another record's encrypted values**, if the new key belonged to one.
+- **Values were lost when a `created`, `updated` or `saved` listener called `refresh()`**, or when Eloquent's `$refreshes` included the primary key.
+- **Values were lost when only the case of a string primary key changed**, on databases that ignore case, such as MySQL.
+- **Values became undecryptable when updated on a database that returns keys in a different case** than they were stored in, such as SQL Server.
+- **Values were lost when storing them failed and the save was tried again**, if they matched the model's original values, as when saving a deleted model.
+- `whereEncrypted()`, `orWhereEncrypted()` and `whereEncryptedIn()` failed with a database error for UUID and ULID models on MySQL when the table's collation wasn't `utf8mb4_unicode_ci`, and for native `uuid` keys on PostgreSQL.
+- `db-encrypt:rename-table` stopped at the first value it couldn't decrypt. It now reports it, moves the rest, and exits with a failure code.
+
+### Added
+
+- An optional `$legacyHash` parameter on `Encryptor::decrypt()`, an optional `$id` on `DbEncryptController::deleteAll()`, and `DbEncryptController::objectIdExpression()`.
+- CI now also runs the test suite on MySQL, MariaDB and PostgreSQL.
+
+### Changed
+
+- All Composer dependencies updated, which clears the advisories for `nesbot/carbon`, `egulias/email-validator`, `league/commonmark` and `nette/utils`. These affected this repository's lock file only. Run `composer audit` in your own application to check its versions.
+- README: replaced the steps for moving data out of an existing column, which dropped the column before the values were stored.
+- README and SECURITY.md: added that database errors can contain plaintext when model events are bypassed, and that `db-encrypt:prune` needs `--model` for models on another connection.
+- The CI workflow's token is now read-only, and `composer.lock` is left out of Composer installs.
+- Test suite grown from 136 to 159 tests.
+
 ## v1.2.0 `2026-12-26` - Data Safety & Performance Release
 
 This release fixes several cases where an encrypted value could be lost without an error. **Upgrading is recommended for all users.** There are no schema or format changes.

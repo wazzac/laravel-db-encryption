@@ -38,3 +38,20 @@ function legacyHash(string $value): string
 {
     return hash('sha256', trim($value));
 }
+
+/**
+ * Encrypt a value as v1.0.x did, retrying until the current key also "decrypts" it, to garbage.
+ * That happens for about 1 in 256 payloads, because the old format has no authentication.
+ */
+function ambiguousLegacyPayload(string $plainText, string $oldKey): string
+{
+    $wrongKey = hash('sha512', config('db-encrypt.key'), false);
+
+    do {
+        $payload = legacyEncrypt($plainText, $oldKey);
+        $raw = base64_decode($payload);
+        $garbage = openssl_decrypt(substr($raw, 16), 'AES-256-CBC', $wrongKey, OPENSSL_RAW_DATA, substr($raw, 0, 16));
+    } while ($garbage === false);
+
+    return $payload;
+}

@@ -101,7 +101,8 @@ class EncryptedAttributes extends Model
         return Encryptor::decrypt(
             $this->encrypted_value,
             null,
-            Encryptor::attributeContext($this->object_type, $this->object_id, $this->attribute)
+            Encryptor::attributeContext($this->object_type, $this->object_id, $this->attribute),
+            $this->hash_index ?: null
         );
     }
 

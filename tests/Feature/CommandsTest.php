@@ -65,6 +65,32 @@ it('upgrades v1.0 rows so legacy support can be turned off', function () {
     expect(CmdPerson::whereEncrypted('secret', 'old-secret')->first()?->id)->toBe($id);
 });
 
+it('upgrades v1.0 rows correctly after a rotation, even when the new key opens them too', function () {
+    $id = makePerson('a-secret')->id;
+    $oldKey = config('db-encrypt.key');
+    rotateKey();
+    EncryptedAttributes::query()->update([
+        'encrypted_value' => ambiguousLegacyPayload('a-secret', $oldKey),
+        'hash_index' => legacyHash('a-secret'),
+    ]);
+
+    $this->artisan('db-encrypt:re-encrypt', ['--force' => true])->assertSuccessful();
+
+    expect(CmdPerson::find($id)->secret)->toBe('a-secret');
+});
+
+it('leaves a v1.0 row alone when only the wrong key opens it', function () {
+    makePerson('a-secret');
+    $oldKey = config('db-encrypt.key');
+    config(['db-encrypt.key' => 'a-brand-new-key']);
+    $payload = ambiguousLegacyPayload('a-secret', $oldKey);
+    EncryptedAttributes::query()->update(['encrypted_value' => $payload, 'hash_index' => legacyHash('a-secret')]);
+
+    $this->artisan('db-encrypt:re-encrypt', ['--force' => true])->assertFailed();
+
+    expect(EncryptedAttributes::sole()->encrypted_value)->toBe($payload);
+});
+
 it('processes every row across several batches', function () {
     foreach (range(1, 5) as $i) {
         makePerson("secret-{$i}");
@@ -206,6 +232,10 @@ it('prunes tables with a custom primary key through --model and --key', function
 ]);
 
 it('does not prune a row whose parent key only differs by case', function () {
+    if (DB::connection()->getDriverName() !== 'sqlite') {
+        $this->markTestSkipped('Uses a SQLite collation.');
+    }
+
     // SQLite returns the key as it was stored, so a case-insensitive column stands in for SQL Server
     Schema::create('cmd_uuids', fn ($table) => $table->string('id')->collation('nocase'));
     Schema::table('encrypted_attributes', fn ($table) => $table->string('object_id', 36)->nullable()->change());
@@ -242,6 +272,19 @@ it('moves rows to a new table name so they stay readable and searchable', functi
 
     expect(CmdHuman::find($id)->secret)->toBe('a-secret');
     expect(CmdHuman::whereEncrypted('secret', 'a-secret')->first()?->id)->toBe($id);
+});
+
+it('moves the remaining rows when one cannot be decrypted, and reports failure', function () {
+    $bad = makePerson('broken')->id;
+    $good = makePerson('a-secret')->id;
+    EncryptedAttributes::where('object_id', $bad)->update(['encrypted_value' => 'v2:' . base64_encode(random_bytes(40))]);
+
+    $this->artisan('db-encrypt:rename-table', ['from' => 'cmd_people', 'to' => 'cmd_humans'])
+        ->expectsOutputToContain('Moved 1')
+        ->assertFailed();
+
+    expect(EncryptedAttributes::where('object_type', 'cmd_humans')->sole()->object_id)->toEqual($good);
+    expect(EncryptedAttributes::where('object_type', 'cmd_people')->sole()->object_id)->toEqual($bad);
 });
 
 it('explains why a plain SQL rename is not enough', function () {

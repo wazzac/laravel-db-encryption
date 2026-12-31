@@ -111,13 +111,19 @@ final class Encryptor
      * @param string|null $encoded
      * @param string|null $manualKey
      * @param string $context The context the value was encrypted with. Ignored by legacy payloads.
+     * @param string|null $legacyHash The v1.0.x search hash stored with a legacy payload, used to
+     *                                confirm the right key was found. Ignored by current payloads.
      * @return string
      * @throws InvalidAttributeException
      * @throws DecryptionException
      * @throws EncryptionException If no key is configured
      */
-    public static function decrypt(?string $encoded, #[\SensitiveParameter] ?string $manualKey = null, string $context = ''): string
-    {
+    public static function decrypt(
+        ?string $encoded,
+        #[\SensitiveParameter] ?string $manualKey = null,
+        string $context = '',
+        ?string $legacyHash = null
+    ): string {
         // make sure the string to decrypt is not null
         if ($encoded === null) {
             throw InvalidAttributeException::nullInput();
@@ -126,7 +132,7 @@ final class Encryptor
         $encoded = trim($encoded);
 
         return self::isLegacyPayload($encoded)
-            ? self::decryptLegacy($encoded, $manualKey)
+            ? self::decryptLegacy($encoded, $manualKey, $legacyHash)
             : self::decryptCurrent($encoded, $manualKey, $context);
     }
 
@@ -177,12 +183,17 @@ final class Encryptor
     /**
      * Decrypt a v1.0.x (AES-256-CBC) payload. Kept for data written before v1.1.0.
      *
+     * CBC has no authentication, so about 1 in 256 payloads "decrypt" to garbage under a wrong
+     * key. A result is therefore checked against the search hash when there is one. Without it,
+     * a later key that gives valid UTF-8 is preferred over an earlier one that doesn't.
+     *
      * @param string $encoded
      * @param string|null $manualKey
+     * @param string|null $legacyHash
      * @return string
      * @throws DecryptionException
      */
-    private static function decryptLegacy(string $encoded, #[\SensitiveParameter] ?string $manualKey): string
+    private static function decryptLegacy(string $encoded, #[\SensitiveParameter] ?string $manualKey, ?string $legacyHash): string
     {
         // checked first: with support off, a forged CBC row can't reach the unauthenticated cipher
         if (!self::legacySupportEnabled()) {
@@ -202,6 +213,8 @@ final class Encryptor
         $iv = substr($decoded, 0, self::LEGACY_IV_LENGTH);
         $cipherText = substr($decoded, self::LEGACY_IV_LENGTH);
 
+        $unconfirmed = null;
+
         foreach (self::keys() as $baseKey) {
             // v1.0.x key derivation, including OpenSSL's truncation of the hex digest. Do not change.
             $key = hash(
@@ -212,9 +225,24 @@ final class Encryptor
 
             $plainText = openssl_decrypt($cipherText, self::LEGACY_METHOD, $key, OPENSSL_RAW_DATA, $iv);
 
-            if ($plainText !== false) {
+            if ($plainText === false) {
+                continue;
+            }
+
+            $confirmed = $legacyHash !== null
+                ? hash_equals($legacyHash, self::legacyHash($plainText))
+                : preg_match('//u', $plainText) === 1;
+
+            if ($confirmed) {
                 return $plainText;
             }
+
+            $unconfirmed ??= $plainText;
+        }
+
+        // binary values are never valid UTF-8, but a hash that doesn't match is always a failure
+        if ($unconfirmed !== null && $legacyHash === null) {
+            return $unconfirmed;
         }
 
         throw DecryptionException::decryptionFailed();
@@ -251,10 +279,21 @@ final class Encryptor
         );
 
         if (self::legacySupportEnabled()) {
-            $hashes[] = hash(self::LEGACY_SEARCH_HASH_ALGORITHM, trim($value));
+            $hashes[] = self::legacyHash($value);
         }
 
         return $hashes;
+    }
+
+    /**
+     * Compute the unkeyed search hash v1.0.x stored. Do not change.
+     *
+     * @param string $value
+     * @return string
+     */
+    private static function legacyHash(#[\SensitiveParameter] string $value): string
+    {
+        return hash(self::LEGACY_SEARCH_HASH_ALGORITHM, trim($value));
     }
 
     /**

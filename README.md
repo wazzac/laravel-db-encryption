@@ -42,9 +42,9 @@ php artisan db-encrypt:generate-key
 
 This adds `DB_ENCRYPT_KEY` to your `.env` file. Back this key up somewhere safe: without it, encrypted data can't be recovered.
 
-### 3. Set the Primary Key Format (UUID or ULID models only)
+### 3. Set the Primary Key Format (UUID, ULID or other string keys only)
 
-The `object_id` column type is chosen when the migration runs, and applies to every encrypted model. If your models use UUIDs or ULIDs, set this **before migrating**:
+The `object_id` column type is chosen when the migration runs, and applies to every encrypted model. If any of your models use UUIDs, ULIDs or other string keys (up to 36 characters), set this **before migrating**:
 
 ```dotenv
 DB_ENCRYPT_DB_PRIMARY_KEY_FORMAT=uuid
@@ -172,7 +172,7 @@ Search is **exact-match and case-sensitive**, ignoring only surrounding whitespa
 
 Deleting a model removes its encrypted rows. With `SoftDeletes`, the rows stay through a soft delete so the model can be restored, and are removed by `forceDelete()`.
 
-Bulk query deletes such as `User::where(...)->delete()` don't fire model events, so they leave rows behind. Use `db-encrypt:prune` to clean those up.
+Bulk query deletes such as `User::where(...)->delete()`, `deleteQuietly()` and database cascades don't fire model events, so they leave rows behind. Use `db-encrypt:prune` to clean those up.
 
 ### Using the Facade
 
@@ -211,7 +211,7 @@ The trait works through model events, so anything that skips them skips encrypti
 - `saveQuietly()`, `updateQuietly()` and `Model::withoutEvents()`
 - Query builder writes such as `insert()`, `upsert()` and `update()`
 
-Because encrypted attributes have no column, writing one this way fails with a database error rather than storing plaintext. Models retrieved inside `withoutEvents()` aren't decrypted.
+Because encrypted attributes have no column, writing one this way fails with a database error rather than storing plaintext. **Laravel puts the query's values in that error message, so the plaintext can end up in your logs or error tracker.** Models retrieved inside `withoutEvents()` aren't decrypted.
 
 ### Model Events
 
@@ -312,6 +312,8 @@ php artisan db-encrypt:prune --model="App\Models\User"
 
 Without `--model` or `--key`, the parent key column is assumed to be `id`. A table with a different primary key is skipped with a warning.
 
+> **Use `--model` for models on another database connection.** Without it, parent records are looked up on the default connection. If that has a table with the same name, rows whose parent exists only on the other connection are deleted.
+
 #### Rename a Table
 
 Stored values are bound to their table name, so renaming a table takes more than updating `object_type`. Run this alongside your rename migration:
@@ -319,6 +321,8 @@ Stored values are bound to their table name, so renaming a table takes more than
 ```bash
 php artisan db-encrypt:rename-table old_table new_table
 ```
+
+A value that can't be decrypted is reported and stays under the old name, and the rest are moved. The command is safe to run again.
 
 #### Check Status
 
@@ -470,7 +474,23 @@ Run `php artisan db-encrypt:generate-key`, or set `DB_ENCRYPT_KEY` in `.env`. If
 
 ### "Cannot encrypt attribute 'name' because it already exists as a column"
 
-Encrypted attributes must not exist as database columns. To move existing data out of a column, read each value, drop the column, then save the values through the model.
+Encrypted attributes must not exist as database columns. To move existing data out of a column, back up your database and stop writes to the column, then copy the values while it still exists:
+
+```php
+use Illuminate\Support\Facades\DB;
+use Wazza\DbEncrypt\Models\EncryptedAttributes;
+
+DB::table('users')->whereNotNull('ssn')->where('ssn', '!=', '')->chunkById(500, function ($users) {
+    foreach ($users as $user) {
+        EncryptedAttributes::updateOrCreate(
+            ['object_type' => 'users', 'object_id' => $user->id, 'attribute' => 'ssn'],
+            EncryptedAttributes::payloadFor('users', $user->id, 'ssn', (string) $user->ssn)
+        );
+    }
+});
+```
+
+Run `php artisan db-encrypt:re-encrypt --table=users --dry-run` to check every value can be read. Only then drop the column and add the attribute to `$encryptedProperties`. Older backups still hold the plaintext.
 
 ### "Failed to decrypt encrypted attributes" or "Failed to decrypt the data"
 
@@ -577,7 +597,7 @@ This package is open-sourced software licensed under the [MIT license](LICENSE).
 
 ## ☕ Support
 
-If this package helps you, consider [buying me a coffee](https://coff.ee/wazzac)!
+If this package helps you, consider [buying me a coffee](https://buymeacoffee.com/wazzac)!
 
 ## 📝 Changelog
 
