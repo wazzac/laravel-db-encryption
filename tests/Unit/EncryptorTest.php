@@ -149,6 +149,28 @@ it('reads v1.0 payloads, including with a previous key', function () {
     expect(Encryptor::decrypt($legacy))->toBe('old secret');
 });
 
+it('does not return garbage when the current key happens to open an old v1.0 payload', function () {
+    $oldKey = config('db-encrypt.key');
+    config(['db-encrypt.previous_keys' => [$oldKey], 'db-encrypt.key' => 'a-brand-new-key']);
+
+    // long enough that the garbage can't pass as valid UTF-8 by chance
+    $payload = ambiguousLegacyPayload(str_repeat('secret ', 20), $oldKey);
+
+    expect(Encryptor::decrypt($payload))->toBe(str_repeat('secret ', 20));
+    expect(Encryptor::decrypt($payload, null, '', legacyHash(str_repeat('secret ', 20))))->toBe(str_repeat('secret ', 20));
+});
+
+it('rejects a v1.0 payload that does not match its search hash', function () {
+    Encryptor::decrypt(legacyEncrypt('old secret'), null, '', legacyHash('another value'));
+})->throws(DecryptionException::class);
+
+it('reads v1.0 values that are not valid UTF-8', function () {
+    $binary = "\xff\xfe\x00binary";
+
+    expect(Encryptor::decrypt(legacyEncrypt($binary)))->toBe($binary);
+    expect(Encryptor::decrypt(legacyEncrypt($binary), null, '', legacyHash($binary)))->toBe($binary);
+});
+
 it('refuses v1.0 payloads when legacy support is off', function () {
     $legacy = legacyEncrypt('old secret');
     config(['db-encrypt.legacy_support' => false]);

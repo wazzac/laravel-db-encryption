@@ -405,7 +405,7 @@ it('runs one attribute query per retrieved model and one schema lookup per proce
     DB::disableQueryLog();
 
     expect($queries->filter(fn ($q) => str_contains($q, 'encrypted_attributes')))->toHaveCount(3);
-    expect($queries->filter(fn ($q) => str_contains(strtolower($q), 'pragma')))->toHaveCount(1);
+    expect($queries->filter(fn ($q) => preg_match('/pragma|information_schema|pg_attribute/i', $q) === 1))->toHaveCount(1);
 });
 
 it('skips decryption inside withoutDecryption, and a save leaves the rows alone', function () {

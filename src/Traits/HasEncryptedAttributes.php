@@ -38,6 +38,20 @@ trait HasEncryptedAttributes
     protected int|string|null $_encryptedAttributesPreviousKey = null;
 
     /**
+     * The model's original attributes when the save in progress began, to notice a reload during it.
+     *
+     * @var array<string, mixed>|null
+     */
+    protected ?array $_encryptedAttributesOriginal = null;
+
+    /**
+     * Whether the save in progress has written the model itself, so only the encrypted values remain.
+     *
+     * @var bool
+     */
+    protected bool $_encryptedAttributesModelWritten = false;
+
+    /**
      * When true, retrieved models are not decrypted.
      *
      * @var bool
@@ -67,9 +81,11 @@ trait HasEncryptedAttributes
         });
         // the write is done by now, so let created and updated listeners see the values
         static::created(function ($model) {
+            $model->_encryptedAttributesModelWritten = true;
             $model->restoreEncryptedAttributes();
         });
         static::updated(function ($model) {
+            $model->_encryptedAttributesModelWritten = true;
             $model->restoreEncryptedAttributes();
         });
         static::saved(function ($model) {
@@ -168,6 +184,17 @@ trait HasEncryptedAttributes
     }
 
     /**
+     * Reload the columns listed in Eloquent's $refreshes after a save, without decrypting. The new
+     * encrypted values aren't stored yet, so the old ones would replace them.
+     *
+     * @return void
+     */
+    protected function refreshSavedAttributes()
+    {
+        static::withoutDecryption(fn () => parent::refreshSavedAttributes());
+    }
+
+    /**
      * Get a controller bound to this model.
      *
      * @return DbEncryptController
@@ -256,18 +283,35 @@ trait HasEncryptedAttributes
                 unset($this->attributes[$prop], $this->classCastCache[$prop], $this->attributeCastCache[$prop]);
             }
         }
+
+        $this->_encryptedAttributesOriginal = $this->original;
+        $this->_encryptedAttributesModelWritten = false;
     }
 
     /**
      * Put back the attributes removed before saving, keeping any set since.
      *
+     * A listener that calls refresh() during a save loads what is stored, which doesn't include the
+     * values still waiting here. Those loaded values are replaced, not mistaken for new ones.
+     *
      * @return void
      */
     public function restoreEncryptedAttributes(): void
     {
+        $reloaded = $this->_encryptedAttributesModelWritten
+            && $this->_encryptedAttributesOriginal !== null
+            && $this->_encryptedAttributesOriginal !== $this->original;
+
         foreach ($this->_encryptedAttributesBuffer as $prop => $entry) {
-            if (!array_key_exists($prop, $this->attributes)) {
+            $isReloadedValue = $reloaded
+                && array_key_exists($prop, $this->original)
+                && ($this->getAttributes()[$prop] ?? null) === $this->original[$prop];
+
+            if ($isReloadedValue || !array_key_exists($prop, $this->attributes)) {
                 $this->attributes[$prop] = $entry['value'];
+
+                // a cached cast would write the replaced value back
+                unset($this->classCastCache[$prop], $this->attributeCastCache[$prop]);
             }
         }
     }
@@ -286,12 +330,15 @@ trait HasEncryptedAttributes
             return;
         }
 
+        $this->_encryptedAttributesModelWritten = true;
         $this->restoreEncryptedAttributes();
 
         $buffer = $this->_encryptedAttributesBuffer;
         $previousKey = $this->_encryptedAttributesPreviousKey;
         $this->_encryptedAttributesBuffer = [];
         $this->_encryptedAttributesPreviousKey = null;
+        $this->_encryptedAttributesOriginal = null;
+        $this->_encryptedAttributesModelWritten = false;
 
         $attributes = $this->getAttributes();
 
@@ -322,9 +369,14 @@ trait HasEncryptedAttributes
                     $controller->encryptProperty($prop);
                 }
             });
-        } catch (InvalidAttributeException $e) {
-            throw $e;
         } catch (\Throwable $e) {
+            // nothing was stored, so the next save still has to store these values
+            $this->_encryptedAttributesBuffer = $buffer;
+
+            if ($e instanceof InvalidAttributeException) {
+                throw $e;
+            }
+
             $this->logEncryptedAttributesFailure('encrypt', $e);
 
             throw EncryptionException::attributeFailed(static::class, $e);
@@ -341,11 +393,15 @@ trait HasEncryptedAttributes
      */
     public function deleteEncryptedAttributes(): void
     {
-        if ($this->getKey() === null) {
+        // Eloquent deletes by the stored key. If the key was changed but not saved, the current one
+        // may belong to another record.
+        $id = $this->getRawOriginal($this->getKeyName()) ?? $this->getKey();
+
+        if ($id === null) {
             return;
         }
 
-        app(DbEncryptController::class)->setModel($this)->deleteAll();
+        app(DbEncryptController::class)->setModel($this)->deleteAll($id);
     }
 
     /**
@@ -372,7 +428,7 @@ trait HasEncryptedAttributes
      */
     public function scopeWhereEncrypted($query, string $attribute, #[\SensitiveParameter] string $value)
     {
-        return $this->applyEncryptedSearch($query, $attribute, [$value], 'whereHas');
+        return $this->applyEncryptedSearch($query, $attribute, [$value], 'and');
     }
 
     /**
@@ -387,7 +443,7 @@ trait HasEncryptedAttributes
      */
     public function scopeOrWhereEncrypted($query, string $attribute, #[\SensitiveParameter] string $value)
     {
-        return $this->applyEncryptedSearch($query, $attribute, [$value], 'orWhereHas');
+        return $this->applyEncryptedSearch($query, $attribute, [$value], 'or');
     }
 
     /**
@@ -402,7 +458,7 @@ trait HasEncryptedAttributes
      */
     public function scopeWhereEncryptedIn($query, string $attribute, #[\SensitiveParameter] array $values)
     {
-        return $this->applyEncryptedSearch($query, $attribute, $values, 'whereHas');
+        return $this->applyEncryptedSearch($query, $attribute, $values, 'and');
     }
 
     /**
@@ -411,11 +467,11 @@ trait HasEncryptedAttributes
      * @param \Illuminate\Database\Eloquent\Builder $query
      * @param string $attribute
      * @param array<int, string> $values
-     * @param string $method whereHas or orWhereHas
+     * @param string $boolean and, or
      * @return \Illuminate\Database\Eloquent\Builder
      * @throws InvalidAttributeException
      */
-    private function applyEncryptedSearch($query, string $attribute, #[\SensitiveParameter] array $values, string $method)
+    private function applyEncryptedSearch($query, string $attribute, #[\SensitiveParameter] array $values, string $boolean)
     {
         if (!in_array($attribute, $this->encryptedProperties ?? [], true)) {
             throw InvalidAttributeException::undefinedProperty($attribute);
@@ -427,6 +483,21 @@ trait HasEncryptedAttributes
         foreach ($values as $value) {
             array_push($hashes, ...Encryptor::hashCandidates((string) $value, $context));
         }
+
+        // some databases won't compare object_id with the primary key unless it's converted first
+        $objectId = DbEncryptController::objectIdExpression($query->getModel());
+
+        if ($objectId !== null) {
+            $matches = EncryptedAttributes::on($query->getModel()->getConnectionName())
+                ->selectRaw($objectId)
+                ->where('object_type', $this->getTable())
+                ->where('attribute', $attribute)
+                ->whereIn('hash_index', $hashes);
+
+            return $query->whereIn($this->getQualifiedKeyName(), $matches, $boolean);
+        }
+
+        $method = $boolean === 'or' ? 'orWhereHas' : 'whereHas';
 
         return $query->{$method}('encryptedAttributesRelation', function ($q) use ($attribute, $hashes) {
             $q->where('attribute', $attribute)

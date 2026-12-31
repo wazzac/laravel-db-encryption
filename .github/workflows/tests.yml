@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ main, develop/** ]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
@@ -56,6 +59,73 @@ jobs:
         run: vendor/bin/pest
         env:
           DB_ENCRYPT_KEY: 'dGVzdC1lbmNyeXB0aW9uLWtleS1mb3ItdGVzdGluZw=='
+
+  databases:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: MySQL 8.4
+            image: mysql:8.4
+            driver: mysql
+            port: 3306
+            username: root
+            health: mysqladmin ping -h 127.0.0.1 -psecret
+          - name: MariaDB 11.4
+            image: mariadb:11.4
+            driver: mariadb
+            port: 3306
+            username: root
+            health: healthcheck.sh --connect --innodb_initialized
+          - name: PostgreSQL 17
+            image: postgres:17
+            driver: pgsql
+            port: 5432
+            username: postgres
+            health: pg_isready -U postgres
+
+    name: ${{ matrix.name }}
+
+    services:
+      database:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: secret
+          MYSQL_DATABASE: db_encrypt_test
+          MARIADB_ROOT_PASSWORD: secret
+          MARIADB_DATABASE: db_encrypt_test
+          POSTGRES_PASSWORD: secret
+          POSTGRES_DB: db_encrypt_test
+        ports:
+          - ${{ matrix.port }}:${{ matrix.port }}
+        options: >-
+          --health-cmd="${{ matrix.health }}"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: dom, curl, libxml, mbstring, zip, pdo, pdo_sqlite, pdo_mysql, pdo_pgsql, intl, openssl
+          coverage: none
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-interaction
+
+      - name: Execute tests
+        run: vendor/bin/pest
+        env:
+          DB_ENCRYPT_TEST_DRIVER: ${{ matrix.driver }}
+          DB_ENCRYPT_TEST_PORT: ${{ matrix.port }}
+          DB_ENCRYPT_TEST_USERNAME: ${{ matrix.username }}
+          DB_ENCRYPT_TEST_PASSWORD: secret
 
   composer-checks:
     runs-on: ubuntu-latest

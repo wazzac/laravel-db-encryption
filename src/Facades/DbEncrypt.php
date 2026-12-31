@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\Facade;
 
 /**
  * @method static string encrypt(string|null $plainText, string|null $manualKey = null, string $context = '')
- * @method static string decrypt(string|null $encoded, string|null $manualKey = null, string $context = '')
+ * @method static string decrypt(string|null $encoded, string|null $manualKey = null, string $context = '', string|null $legacyHash = null)
  * @method static string hash(string $value, string|null $context = null)
  * @method static array hashCandidates(string $value, string|null $context = null)
  * @method static string attributeContext(string $table, int|string $id, string $attribute)
